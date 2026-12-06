@@ -1,0 +1,48 @@
+{
+  "name": "studio-lite-desktop",
+  "productName": "Studio Lite",
+  "version": "1.0.0",
+  "description": "Studio Lite — برنامج الكمبيوتر (بيفتح رابط الاستوديو، والتحديثات بتوصل من السيرفر لحالها)",
+  "author": "Studio Lite",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "prep": "node scripts/prep.js",
+    "start": "node scripts/prep.js && electron .",
+    "dist:win": "node scripts/prep.js && electron-builder --win --publish never",
+    "dist:mac": "node scripts/prep.js && electron-builder --mac --publish never"
+  },
+  "devDependencies": {
+    "electron": "^32.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "app.studiolite.desktop",
+    "productName": "Studio Lite",
+    "directories": { "output": "release", "buildResources": "build" },
+    "files": ["main.js", "preload.js", "setup.html", "offline.html", "icon.png"],
+    "mac": {
+      "target": [{ "target": "dir", "arch": ["arm64", "x64"] }],
+      "category": "public.app-category.business",
+      "icon": "build/icon.png",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.png",
+      "artifactName": "StudioLite-${version}-windows-setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Studio Lite"
+    },
+    "publish": null
+  }
+}

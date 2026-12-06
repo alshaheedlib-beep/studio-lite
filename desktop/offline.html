@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'">
+<title>لا يوجد اتصال</title>
+<style>
+  :root { --paper: #f2f4f1; --surface: #fff; --ink: #16212b; --ink-2: #5a6671; --rule: #d6dcd7; --brand: #1d3557; }
+  @media (prefers-color-scheme: dark) { :root { --paper: #0e1418; --surface: #161f26; --ink: #e5eaee; --ink-2: #9ba8b2; --rule: #26323b; --brand: #22416b; color-scheme: dark; } }
+  html, body { height: 100%; margin: 0; } body { background: var(--paper); color: var(--ink); font: 15px/1.7 'Segoe UI', Tahoma, sans-serif; display: grid; place-items: center; padding: 24px; text-align: center; }
+  .box { background: var(--surface); border: 1px solid var(--rule); border-radius: 16px; padding: 28px; max-width: 420px; }
+  h1 { font-size: 21px; margin: 8px 0; } p { color: var(--ink-2); margin: 0 0 16px; }
+  button { font: inherit; border: 0; border-radius: 9px; padding: 10px 18px; background: var(--brand); color: #fff; font-weight: 600; cursor: pointer; margin: 4px; }
+  .ghost { background: none; color: var(--ink-2); text-decoration: underline; font-weight: 400; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div style="font-size:40px">📡</div>
+  <h1>لا يوجد اتصال بالبرنامج</h1>
+  <p>تأكد إن النت شغّال وجرّب مرة ثانية. <br><span dir="ltr" id="u" style="font-size:13px"></span></p>
+  <button id="r">حاول مرة ثانية</button><br><button class="ghost" id="c">تغيير رابط الاستوديو</button>
+</div>
+<script>
+  document.getElementById('u').textContent = new URLSearchParams(location.search).get('url') || '';
+  document.getElementById('r').onclick = () => window.slApp && window.slApp.retry();
+  document.getElementById('c').onclick = () => window.slApp && window.slApp.change();
+  window.addEventListener('online', () => window.slApp && window.slApp.retry());
+  setInterval(() => { if (navigator.onLine && window.slApp) window.slApp.retry(); }, 30000);
+</script>
+</body>
+</html>

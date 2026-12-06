@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'">
+<title>Studio Lite — رابط الاستوديو</title>
+<style>
+  :root { --paper: #f2f4f1; --surface: #fff; --ink: #16212b; --ink-2: #5a6671; --rule: #d6dcd7; --brand: #1d3557; --accent: #0e7c66; --red: #b42318; --red-soft: #fbe4e1; }
+  @media (prefers-color-scheme: dark) { :root { --paper: #0e1418; --surface: #161f26; --ink: #e5eaee; --ink-2: #9ba8b2; --rule: #26323b; --brand: #22416b; --accent: #3cc29d; --red: #f2786d; --red-soft: #3e1d1a; color-scheme: dark; } }
+  * { box-sizing: border-box; } html, body { height: 100%; margin: 0; }
+  body { background: var(--paper); color: var(--ink); font: 15px/1.6 'Segoe UI', Tahoma, sans-serif; display: grid; place-items: center; padding: 24px; }
+  form { width: min(100%, 440px); background: var(--surface); border: 1px solid var(--rule); border-radius: 16px; padding: 28px; display: grid; gap: 14px; }
+  .mark { width: 48px; height: 48px; border-radius: 12px; } h1 { margin: 0; font-size: 22px; } p { margin: 0; color: var(--ink-2); font-size: 14px; }
+  label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
+  input { font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: 9px; padding: 10px 12px; direction: ltr; text-align: left; }
+  input:focus { outline: none; border-color: var(--accent); }
+  button { font: inherit; border: 0; border-radius: 9px; padding: 10px 16px; background: var(--brand); color: #fff; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; } .link { background: none; color: var(--ink-2); padding: 0; text-decoration: underline; font-size: 13px; justify-self: start; font-weight: 400; }
+  .err { background: var(--red-soft); color: var(--red); padding: 8px 12px; border-radius: 8px; font-size: 13.5px; }
+</style>
+</head>
+<body>
+<form id="f">
+  <img class="mark" src="icon.png" alt="">
+  <h1>رابط الاستوديو</h1>
+  <p>اكتب رابط برنامج الاستوديو اللي وصلك (مثلاً <span dir="ltr">solo.1-2-3-4.sslip.io</span>). بينحفظ على هذا الجهاز ومش رح تحتاج تكتبه مرة ثانية.</p>
+  <div class="err" id="err" hidden></div>
+  <label>الرابط<input id="url" placeholder="studio.example.com" autocomplete="off" autofocus></label>
+  <button id="go" type="submit">اتصال</button>
+  <button class="link" id="back" type="button" hidden>رجوع بدون تغيير</button>
+</form>
+<script>
+  const url = document.getElementById('url'), err = document.getElementById('err'), go = document.getElementById('go'), back = document.getElementById('back');
+  if (!window.slApp) { err.textContent = 'هذه الصفحة بتشتغل من داخل برنامج Studio Lite بس.'; err.hidden = false; go.disabled = true; }
+  else window.slApp.current().then((c) => { const q = new URLSearchParams(location.search).get('current'); if (q || c) { url.value = (q || c).replace(/^https?:\/\//, ''); back.hidden = !c; } });
+  back.onclick = () => window.slApp.back();
+  document.getElementById('f').addEventListener('submit', async (e) => {
+    e.preventDefault(); err.hidden = true; go.disabled = true; go.textContent = 'جاري الاتصال…';
+    const r = await window.slApp.setServer(url.value);
+    if (!r.ok) { err.textContent = r.error; err.hidden = false; go.disabled = false; go.textContent = 'اتصال'; }
+  });
+</script>
+</body>
+</html>

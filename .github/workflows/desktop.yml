@@ -1,0 +1,77 @@
+# يبني برنامج الكمبيوتر لـ Studio Lite: ملف واحد لكل الاستوديوهات (كل جهاز بيسأل عن رابط الاستوديو أول مرة)
+# بيبني ويندوز لحاله لما يتغيّر مجلد desktop، ومن Actions ← Desktop apps ← Run workflow بتقدر تختار ويندوز + ماك
+# الملفات بتنحط بصفحة Releases باسم desktop-v<الإصدار>
+name: Desktop apps
+
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: 'شو نبني؟ win = ويندوز بس · all = ويندوز + ماك (جديد وقديم 10.13)'
+        type: choice
+        options: [win, all]
+        default: win
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.platforms == 'all' && '[{"os":"macos-latest","variant":"mac"},{"os":"macos-latest","variant":"mac-old"},{"os":"windows-latest","variant":"win"}]' || '[{"os":"windows-latest","variant":"win"}]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=$(node -p "require('./desktop/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Install
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+      - name: Electron 26 for macOS 10.13 / 10.14
+        if: matrix.variant == 'mac-old'
+        working-directory: desktop
+        run: npm install --no-save --no-audit --no-fund electron@26
+      - name: Build
+        working-directory: desktop
+        shell: bash
+        run: |
+          node scripts/prep.js
+          if [ "${{ matrix.variant }}" = "win" ]; then npx electron-builder --win --publish never
+          elif [ "${{ matrix.variant }}" = "mac-old" ]; then npx electron-builder --mac dir --x64 --publish never
+          else npx electron-builder --mac --publish never; fi
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Package macOS (zip)
+        if: runner.os == 'macOS'
+        working-directory: desktop/release
+        shell: bash
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          if [ "${{ matrix.variant }}" = "mac-old" ]; then PAIRS="mac:old-macOS10.13-intel"; else PAIRS="mac-arm64:arm64 mac:x64"; fi
+          for pair in $PAIRS; do
+            dir="${pair%%:*}"; arch="${pair##*:}"; app="$dir/Studio Lite.app"
+            [ -d "$app" ] || { echo "missing $app"; ls -la; exit 1; }
+            xattr -cr "$app"; codesign --force --deep --sign - "$app"
+            ditto -c -k --sequesterRsrc --keepParent "$app" "StudioLite-$V-mac-$arch.zip"
+          done
+          ls -la
+      - name: Publish to Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-v${{ steps.v.outputs.version }}
+          name: Studio Lite للكمبيوتر ${{ steps.v.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: |
+            desktop/release/*.zip
+            desktop/release/*.exe
