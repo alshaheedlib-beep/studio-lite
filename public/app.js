@@ -98,6 +98,42 @@ const reminderText = (c) => `مرحباً ${c.groom}، تحية طيبة من ${
 const ST_CLASS = { 'جديدة': 'st-new', 'قيد التنفيذ': 'st-prog', 'جاهزة': 'st-ready', 'تم التسليم': 'st-done' };
 const stBadge = (i) => i.cancelled ? '<span class="st st-void">ملغاة</span>' : `<span class="st ${ST_CLASS[i.status] || ''}">${h(i.status)}</span>`;
 
+// ---------- الحجوزات: أيام وفرق ----------
+const WD = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const wdOf = (d) => new Date(d + 'T00:00:00Z').getUTCDay();
+const dm = (d) => d.slice(8, 10) + '/' + d.slice(5, 7);
+const teams = () => (S.settings.teams || []);
+const teamName = (id) => { const t = teams().find((x) => x.id === id); return t ? t.name : 'فريق محذوف'; };
+// أيام الحجز (الطلبيات القديمة: يوم المناسبة بدون فريق)
+const invDays = (i) => (Array.isArray(i.days) && i.days.length ? i.days : i.eventDate ? [{ date: i.eventDate, teams: [] }] : []);
+const lastDay = (i) => { const d = invDays(i); return d.length ? d[d.length - 1].date : ''; };
+const daysTxt = (i) => { const d = invDays(i); if (!d.length) return ''; return d.length === 1 ? `${WD[wdOf(d[0].date)]} ${dm(d[0].date)}` : `${WD[wdOf(d[0].date)]} ${dm(d[0].date)} ← ${WD[wdOf(d[d.length - 1].date)]} ${dm(d[d.length - 1].date)}`; };
+// حالة الدفع للون الحجز
+function payState(i) {
+  const rem = invoiceRemaining(i); const paid = r2(i.total - rem);
+  if (lastDay(i) && lastDay(i) < todayStr() && rem > 0.004) return 'late';
+  if (paid <= 0.004 && i.total > 0) return 'nodep';
+  if (rem <= 0.004) return 'paid';
+  return 'dep';
+}
+const PAY_LBL = { late: 'صارت الحفلة وعليه رصيد', nodep: 'بدون عربون', dep: 'دفع عربون', paid: 'مدفوع كامل' };
+// ملخص العريس عند اختياره: طلبياته ودفعاته وعمر دينه
+function custBrief(c) {
+  const invs = S.invoices.filter((i) => i.customerId === c.id && !i.cancelled);
+  const { debits } = allocate(c.id); const old = debits.filter((d) => d.remaining > 0.004).map((d) => d.date).sort()[0];
+  const lp = lastPayment(c.id); const up = invs.filter((i) => lastDay(i) >= todayStr()).sort((a, b) => invDays(a)[0].date.localeCompare(invDays(b)[0].date));
+  return `<small class="brief">${invs.length} طلبية${lp ? ' · آخر دفعة ' + fmtDate(lp) : ' · ما في دفعات'}${old ? ` · أقدم دين <b>${daysBetween(old, todayStr())} يوم</b>` : ''}${up.length ? ` · حجز قادم: ${h(daysTxt(up[0]))}` : ''} · <a href="#/customer/${c.id}">كشف الحساب</a></small>`;
+}
+// مين محجوز بكل يوم لكل فريق
+function bookMap(exceptId) {
+  const m = new Map();
+  for (const i of S.invoices) {
+    if (i.cancelled || i.id === exceptId) continue;
+    for (const d of invDays(i)) { if (!m.has(d.date)) m.set(d.date, []); m.get(d.date).push({ inv: i, teams: d.teams || [] }); }
+  }
+  return m;
+}
+
 // ---------- أيقونات (نفس خط أيقونات البرنامج) ----------
 const P = {
   home: '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>',
@@ -115,18 +151,19 @@ const P = {
   tag: '<path d="M20 12l-8 8-9-9V3h8z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
   camera: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7l1.5-3h5L16 7"/><circle cx="12" cy="13.5" r="3.5"/>',
   phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+  shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
 };
 const svg = (n) => `<svg viewBox="0 0 24 24">${P[n] || ''}</svg>`;
 
 // ---------- الهيكل ----------
 const NAV = [
-  ['home', 'الرئيسية', 'home'], ['pos', 'البيع', 'pos'], ['customers', 'العرسان', 'parties'],
-  ['invoices', 'الطلبيات', 'orders'], ['aging', 'الذمم', 'aging'], ['payments', 'الدفعات', 'cash', 'dsk'], ['settings', 'الإعدادات', 'settings'],
+  ['book', 'الحجوزات', 'calendar'], ['pos', 'البيع', 'pos'], ['customers', 'العرسان', 'parties'],
+  ['invoices', 'الطلبيات', 'orders'], ['aging', 'الذمم', 'aging'], ['payments', 'الدفعات', 'cash', 'dsk'], ['audit', 'الرقابة', 'shield', 'dsk adm'], ['home', 'الملخص', 'home', 'dsk'], ['settings', 'الإعدادات', 'settings'],
 ];
 function renderShell() {
   ROOT().innerHTML = `<div class="app"><header class="top" id="top"></header><nav class="nav" id="nav" aria-label="الأقسام"></nav><main id="main"></main></div>`;
   renderTop();
-  $('#nav').innerHTML = NAV.map(([v, l, ic, cls]) => `<a href="#/${v}" data-v="${v}" class="${cls || ''}">${svg(ic)}<span>${l}</span></a>`).join('');
+  $('#nav').innerHTML = NAV.filter((x) => !String(x[3] || '').includes('adm') || isAdmin()).map(([v, l, ic, cls]) => `<a href="#/${v}" data-v="${v}" class="${cls || ''}">${svg(ic)}<span>${l}</span></a>`).join('');
 }
 function brandMark() { return S.settings.logo ? `<img src="${h(S.settings.logo)}" alt="">` : h((S.settings.studioName || 'S').trim()[0]); }
 function renderTop() {
@@ -162,14 +199,14 @@ async function renderLogin() {
 function route() {
   if (!S || !$('#main')) return;
   closeModal();
-  const [path, qs] = (location.hash.slice(2) || 'home').split('?');
+  const [path, qs] = (location.hash.slice(2) || 'book').split('?');
   const [name, id] = path.split('/');
   const q = new URLSearchParams(qs || '');
   const navKey = name === 'customer' ? 'customers' : name;
   $$('#nav a').forEach((a) => (a.dataset.v === navKey ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
-  const views = { home: vHome, pos: vPos, customers: vCustomers, customer: vCustomer, invoices: vInvoices, payments: vPayments, aging: vAging, settings: vSettings };
+  const views = { book: vBook, home: vHome, pos: vPos, customers: vCustomers, customer: vCustomer, invoices: vInvoices, payments: vPayments, aging: vAging, audit: vAudit, settings: vSettings };
   const main = $('#main');
-  (views[name] || vHome)(main, id, q);
+  (views[name] || vBook)(main, id, q);
   const pg = $('.page', main); if (pg && !route.keepScroll) pg.scrollTop = 0;
   document.title = S.settings.studioName;
 }
@@ -178,7 +215,7 @@ window.addEventListener('hashchange', route);
 // ---------- اختيار العريس ----------
 function pickerHTML(selectedId, allowNew = true) {
   const c = selectedId && byId(S.customers, selectedId);
-  if (c) return `<div class="chosen"><div><b>${h(custName(c))}</b><small><span class="num">${h(c.phone || '')}</span> ${c.weddingDate ? '· العرس ' + fmtDate(c.weddingDate) : ''} · الرصيد ${money(bal(c.id))}</small></div><button type="button" class="btn sm" data-pk="clear">تغيير</button></div>`;
+  if (c) return `<div class="chosen"><div><b>${h(custName(c))}</b><small><span class="num">${h(c.phone || '')}</span> ${c.weddingDate ? '· العرس ' + fmtDate(c.weddingDate) : ''} · الرصيد ${money(bal(c.id))}</small>${custBrief(c)}</div><button type="button" class="btn sm" data-pk="clear">تغيير</button></div>`;
   return `<div class="prow"><div class="picker"><input class="inp" data-pk="q" placeholder="ابحث باسم العريس أو العروس أو الجوال…" autocomplete="off"><div class="list" hidden></div></div>${allowNew ? '<button type="button" class="btn ok" data-pk="new">+ عريس جديد</button>' : ''}</div>`;
 }
 function bindPicker(root, onPick) {
@@ -329,13 +366,121 @@ function vHome(main) {
   $('[data-act=stmt]', main).onclick = (e) => { e.preventDefault(); pickCustomerThen('كشف حساب — اختر العريس', (id) => (location.hash = '#/customer/' + id)); };
 }
 
+// ---------- الحجوزات (الصفحة الرئيسية): خط زمني للأيام × فرق التصوير ----------
+function bookFilter() {
+  let f = null; try { f = JSON.parse(LS.get('sl_book', '') || 'null'); } catch {}
+  f = f || {}; if (!['1', '2', '3', 'c'].includes(f.range)) f.range = '1';
+  if (!Array.isArray(f.days)) f.days = (S.settings.bookDays || [4, 5, 6]).slice();
+  f.team = f.team || ''; return f;
+}
+function vBook(main) {
+  const F = bookFilter(); const t = todayStr();
+  const from = F.range === 'c' && isDate(F.from) ? F.from : t;
+  const to = F.range === 'c' && isDate(F.to) ? F.to : (() => { const d = new Date(from + 'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + Number(F.range)); return d.toISOString().slice(0, 10); })();
+  const dates = []; for (let d = from, n = 0; d <= to && n < 400; d = addDays(d, 1), n++) if (!F.days.length || F.days.includes(wdOf(d))) dates.push(d);
+  const M = bookMap(); const TT = teams().filter((x) => !F.team || x.id === F.team);
+  const lanes = TT.map((x) => ({ id: x.id, name: x.name }));
+  const hasNoTeam = !F.team && dates.some((d) => (M.get(d) || []).some((b) => !b.teams.length));
+  if (hasNoTeam) lanes.push({ id: '', name: 'بدون فريق' });
+  const at = (d, lane) => (M.get(d) || []).filter((b) => (lane ? b.teams.includes(lane) : !b.teams.length));
+  const full = (d) => teams().length && teams().every((x) => at(d, x.id).length);
+  // الإحصائيات بالفترة
+  const inRange = S.invoices.filter((i) => !i.cancelled && invDays(i).some((d) => d.date >= from && d.date <= to));
+  const nodep = inRange.filter((i) => payState(i) === 'nodep').length;
+  const fullDays = dates.filter(full).length;
+  const totalAR = [...balances().values()].filter((v) => v > 0).reduce((x, v) => x + v, 0);
+  const auditN = isAdmin() ? auditData().reduce((x, g) => x + g.rows.length, 0) : 0;
+  const chip = (b, d) => { const i = b.inv; const c = byId(S.customers, i.customerId); const ds = invDays(i); const k = ds.findIndex((x) => x.date === d);
+    const pos = ds.length < 2 ? '' : k === 0 ? 'b-first' : k === ds.length - 1 ? 'b-last' : 'b-mid';
+    return `<button class="bk ${payState(i)} ${pos}" data-bk="${i.id}" title="${h(custName(c))} — ${h(PAY_LBL[payState(i)])}"><b>${h(c ? c.groom : '—')}</b><small>طلبية ${i.no}${ds.length > 1 ? ` · يوم ${k + 1}/${ds.length}` : ''}</small></button>`; };
+  const cell = (d, lane) => { const bs = at(d, lane.id); return bs.length ? bs.map((b) => chip(b, d)).join('') : lane.id ? `<button class="bk-free" data-new="${d}" data-team="${lane.id}" aria-label="حجز ${lane.name} يوم ${d}">+</button>` : ''; };
+  const head = (d) => `<th class="${wdOf(d) === 5 ? 'fri' : ''} ${d === t ? 'tdy' : ''} ${full(d) ? 'full' : ''}"><span>${WD[wdOf(d)]}</span><b class="num">${dm(d)}</b>${full(d) ? '<i>مكتمل</i>' : ''}</th>`;
+  const monthBreak = (d, k) => k > 0 && d.slice(0, 7) !== dates[k - 1].slice(0, 7);
+  main.innerHTML = page(`
+    ${phead('الحجوزات', 'خط زمني للأيام وفرق التصوير — اضغط على يوم فاضي لتحجز، أو على حجز لتشوف تفاصيله', '<a class="btn ok" href="#/pos">+ حجز جديد</a>')}
+    <div class="stats">
+      <div class="stat"><small>حجوزات بالفترة</small><b class="num">${inRange.length}</b></div>
+      <div class="stat"><small>أيام مكتملة (كل الفرق)</small><b class="num">${fullDays}</b></div>
+      <div class="stat"><small>بدون عربون</small><b class="num ${nodep ? 'pos' : ''}">${nodep}</b></div>
+      <a class="stat" href="#/aging"><small>المستحق على العرسان</small><b>${money(totalAR)}</b></a>
+      ${isAdmin() ? `<a class="stat" href="#/audit"><small>تنبيهات الرقابة</small><b class="num ${auditN ? 'pos' : ''}">${auditN}</b></a>` : ''}
+    </div>
+    <div class="card bk-filter">
+      <div class="seg" role="group" aria-label="الفترة">${[['1', 'شهر'], ['2', 'شهرين'], ['3', '3 أشهر'], ['c', 'من — إلى']].map(([k, l]) => `<button data-rg="${k}" aria-pressed="${F.range === k}">${l}</button>`).join('')}</div>
+      ${F.range === 'c' ? `<label class="fld">من<input type="date" id="bkFrom" value="${h(from)}"></label><label class="fld">إلى<input type="date" id="bkTo" value="${h(to)}"></label>` : ''}
+      <div class="seg wd" role="group" aria-label="الأيام"><button data-wdq="thu" aria-pressed="${F.days.join() === '4,5,6'}">خميس · جمعة · سبت</button><button data-wdq="all" aria-pressed="${!F.days.length || F.days.length === 7}">كل الأيام</button>
+        ${[6, 0, 1, 2, 3, 4, 5].map((k) => `<button data-wd="${k}" aria-pressed="${F.days.includes(k)}">${WD[k].replace('ال', '')}</button>`).join('')}</div>
+      ${teams().length > 1 ? `<label class="fld">الفريق<select id="bkTeam"><option value="">كل الفرق</option>${teams().map((x) => `<option value="${x.id}" ${F.team === x.id ? 'selected' : ''}>${h(x.name)}</option>`).join('')}</select></label>` : ''}
+    </div>
+    <div class="bk-legend">${Object.entries(PAY_LBL).map(([k, l]) => `<span><i class="bk ${k}"></i>${l}</span>`).join('')}</div>
+    ${dates.length ? `
+    <div class="card tl-desk"><div class="tl-wrap"><table class="tl"><thead><tr><th class="lane">الفريق</th>${dates.map((d, k) => (monthBreak(d, k) ? '<th class="mbreak"></th>' : '') + head(d)).join('')}</tr></thead>
+      <tbody>${lanes.map((ln) => `<tr><th class="lane">${h(ln.name)}</th>${dates.map((d, k) => (monthBreak(d, k) ? '<td class="mbreak"></td>' : '') + `<td class="${wdOf(d) === 5 ? 'fri' : ''} ${d === t ? 'tdy' : ''}">${cell(d, ln)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+    <div class="tl-mob">${dates.map((d) => { const any = lanes.some((ln) => at(d, ln.id).length);
+      return `<div class="card tl-day ${d === t ? 'tdy' : ''} ${full(d) ? 'full' : ''}"><div class="tl-dh"><b>${WD[wdOf(d)]}</b> <span class="num">${fmtDate(d)}</span>${full(d) ? ' <span class="st st-void">مكتمل</span>' : any ? '' : ' <span class="muted small">فاضي</span>'}</div>
+        ${lanes.filter((ln) => ln.id || at(d, '').length).map((ln) => `<div class="tl-row"><span class="tl-ln">${h(ln.name)}</span><div class="tl-cs">${cell(d, ln) || ''}</div></div>`).join('')}</div>`; }).join('')}</div>`
+    : '<div class="card empty"><b>ما في أيام بهالفلتر</b>غيّر الأيام أو الفترة</div>'}`);
+  const saveF = (patch) => { LS.set('sl_book', JSON.stringify(Object.assign(F, patch))); route.keepScroll = true; route(); setTimeout(() => (route.keepScroll = false), 50); };
+  $$('[data-rg]', main).forEach((b) => (b.onclick = () => saveF(b.dataset.rg === 'c' ? { range: 'c', from, to } : { range: b.dataset.rg })));
+  if ($('#bkFrom')) { $('#bkFrom').onchange = (e) => saveF({ from: e.target.value }); $('#bkTo').onchange = (e) => saveF({ to: e.target.value }); }
+  $$('[data-wd]', main).forEach((b) => (b.onclick = () => { const k = Number(b.dataset.wd); const d = F.days.length ? F.days.slice() : [0, 1, 2, 3, 4, 5, 6]; const i = d.indexOf(k); if (i >= 0) d.splice(i, 1); else d.push(k); saveF({ days: d.sort() }); }));
+  $$('[data-wdq]', main).forEach((b) => (b.onclick = () => saveF({ days: b.dataset.wdq === 'thu' ? [4, 5, 6] : [] })));
+  if ($('#bkTeam')) $('#bkTeam').onchange = (e) => saveF({ team: e.target.value });
+  $$('[data-new]', main).forEach((b) => (b.onclick = () => { POS = null; location.hash = `#/pos?d=${b.dataset.new}&t=${b.dataset.team}`; }));
+  $$('[data-bk]', main).forEach((b) => (b.onclick = () => bookingModal(byId(S.invoices, b.dataset.bk))));
+}
+function bookingModal(i) {
+  if (!i) return; const c = byId(S.customers, i.customerId); const rem = invoiceRemaining(i); const st = payState(i);
+  const m = modal(`طلبية ${i.no} — ${h(custName(c))}`, `
+    <div class="kv"><span>الجوال</span><b class="num">${h(c.phone || '—')}</b><span>الأيام</span><b>${invDays(i).map((d) => `${WD[wdOf(d.date)]} ${fmtDate(d.date)} — ${d.teams.length ? d.teams.map(teamName).map(h).join(' + ') : '<span class="muted">بدون فريق</span>'}`).join('<br>')}</b>
+      ${i.venue ? `<span>المكان</span><b>${h(i.venue)}</b>` : ''}<span>الخدمات</span><b>${h(i.items.map((x) => x.name + (x.qty > 1 ? ' × ' + fmt(x.qty) : '')).join('، '))}</b>
+      <span>الإجمالي</span><b>${money(i.total)}${i.discount ? ` <span class="muted small">(بعد خصم ${discTxt(i)})</span>` : ''}</b><span>المدفوع</span><b>${money(r2(i.total - rem))}</b><span>المتبقي</span><b class="${rem > 0 ? 'pos' : ''}">${money(rem)}</b>
+      <span>الحالة</span><b>${stBadge(i)} <span class="bk-st ${st}">${PAY_LBL[st]}</span></b>${i.notes ? `<span>ملاحظات</span><b>${h(i.notes)}</b>` : ''}</div>
+    <div class="card" style="margin-top:10px"><small class="muted">العريس: ${custBrief(c)}</small></div>`,
+    `${rem > 0 ? '<button class="btn ok" id="bmPay">دفعة</button>' : ''}${isAdmin() || i.createdBy === S.me.id ? `<a class="btn" href="#/pos?edit=${i.id}">تعديل</a>` : ''}<button class="btn" id="bmPrint">طباعة</button><a class="btn" href="#/customer/${c.id}">العريس</a><button class="btn ghost" data-close>إغلاق</button>`);
+  $$('[data-close]', m.root).forEach((b) => (b.onclick = closeModal));
+  if ($('#bmPay')) $('#bmPay').onclick = () => paymentModal(i.customerId, i.id);
+  $('#bmPrint').onclick = () => printInvoice(i);
+}
+const discTxt = (i) => (i.discPct ? `${fmt(i.discPct)}% (${fmt(i.discPctAmt)})${i.discExtra ? ' + ' + fmt(i.discExtra) : ''}` : fmt(i.discount));
+
+// ---------- الرقابة: تنبيهات خاصة بالاستوديو ----------
+function auditData() {
+  const A = S.settings.audit || { noDepDays: 14, bigDisc: 15, deliverDays: 30 }; const t = todayStr(); const live = S.invoices.filter((i) => !i.cancelled);
+  const g = [];
+  g.push({ k: 'nodep', title: `حفلة خلال ${A.noDepDays} يوم وما دفع عربون`, rows: live.filter((i) => { const d0 = invDays(i)[0]; return d0 && d0.date >= t && d0.date <= addDays(t, A.noDepDays) && payState(i) === 'nodep'; }).map((i) => ({ i, note: `الحفلة ${daysTxt(i)} — بعد ${daysBetween(t, invDays(i)[0].date)} يوم` })) });
+  g.push({ k: 'late', title: 'حفلات صارت وعليها رصيد', rows: live.filter((i) => payState(i) === 'late').map((i) => ({ i, note: `متبقي ${moneyTxt(invoiceRemaining(i))} — صار لها ${daysBetween(lastDay(i), t)} يوم` })) });
+  const M = bookMap(); const clash = []; const seen = new Set();
+  for (const [d, list] of M) for (const tm of teams()) { const bs = list.filter((b) => b.teams.includes(tm.id)); if (bs.length > 1) { const key = d + tm.id; if (seen.has(key)) continue; seen.add(key); clash.push({ i: bs[0].inv, note: `${tm.name} يوم ${WD[wdOf(d)]} ${dm(d)}: ${bs.map((b) => 'طلبية ' + b.inv.no + ' (' + ((byId(S.customers, b.inv.customerId) || {}).groom || '') + ')').join(' و ')}` }); } }
+  g.push({ k: 'clash', title: 'فريق محجوز مرتين بنفس اليوم', rows: clash });
+  g.push({ k: 'disc', title: `خصم ${A.bigDisc}% أو أكثر`, rows: live.filter((i) => i.subtotal > 0 && i.discount / i.subtotal * 100 >= A.bigDisc - 1e-9).map((i) => ({ i, note: `خصم ${discTxt(i)} من ${moneyTxt(i.subtotal)} (${fmt(i.discount / i.subtotal * 100)}%) — ${h(i.createdByName || '')}` })) });
+  g.push({ k: 'deliver', title: `صار ${A.deliverDays} يوم على الحفلة ولسا ما تسلّمت`, rows: live.filter((i) => lastDay(i) && addDays(lastDay(i), A.deliverDays) < t && i.status !== 'تم التسليم').map((i) => ({ i, note: `الحالة: ${i.status} — الحفلة ${fmtDate(lastDay(i))}` })) });
+  g.push({ k: 'cxpay', title: 'طلبية ملغاة وعليها دفعات ما انرجعت', rows: S.invoices.filter((i) => i.cancelled).map((i) => ({ i, paid: S.payments.filter((p) => p.invoiceId === i.id && !p.cancelled).reduce((x, p) => x + p.amount, 0) })).filter((x) => x.paid > 0).map((x) => ({ i: x.i, note: `مدفوع عليها ${moneyTxt(x.paid)} — سبب الإلغاء: ${h(x.i.cancelReason || '—')}` })) });
+  return g;
+}
+function vAudit(main) {
+  if (!isAdmin()) { main.innerHTML = page('<div class="empty"><b>الرقابة للمدير فقط</b></div>'); return; }
+  const G = auditData(); const n = G.reduce((x, g) => x + g.rows.length, 0);
+  main.innerHTML = page(`${phead('الرقابة', n ? `${n} تنبيه بيحتاج انتباهك` : 'كل شي تمام ✓', '<a class="btn" href="#/settings?t=booking">الحدود</a>')}
+    ${G.map((g) => `<div class="card"><h3>${g.title} <small>${g.rows.length}</small></h3>${g.rows.length ? `<div class="tbl-wrap"><table class="mcards"><tbody>${g.rows.map((r) => { const c = byId(S.customers, r.i.customerId); return `<tr class="click" data-bk="${r.i.id}"><td class="hd" data-label="">${h(custName(c))} <span class="muted small">طلبية ${r.i.no}</span></td><td data-label="">${r.note}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">✓ ما في شي</p>'}</div>`).join('')}`);
+  $$('[data-bk]', main).forEach((r) => (r.onclick = () => bookingModal(byId(S.invoices, r.dataset.bk))));
+}
+
 // ---------- نقطة البيع ----------
-const newPos = (customerId) => ({ editId: null, customerId: customerId || null, items: [], discount: 0, paidNow: '', method: 'نقدي', date: todayStr(), eventDate: '', dueDate: '', notes: '' });
+const newPos = (customerId) => ({ editId: null, customerId: customerId || null, items: [], discPct: 0, discount: 0, paidNow: '', method: 'نقدي', date: todayStr(), eventDate: '', dueDate: '', notes: '', days: [], venue: '' });
+// الخصم بالواجهة (نفس حساب السيرفر): نسبة من المجموع وبعدين مبلغ
+function posTotals(items, pct, extra) {
+  const sub = r2(items.reduce((x, i) => x + i.qty * i.price, 0)); const p = Math.min(Math.max(Number(pct) || 0, 0), 100); const pa = r2(sub * p / 100);
+  const ex = Math.min(Math.max(r2(extra), 0), r2(sub - pa)); return { sub, pa, ex, disc: r2(pa + ex), total: r2(sub - pa - ex) };
+}
+// «خميس ← سبت»: الخميس تبع اليوم المختار (أو الجاي)
+function thuSat(d) { const w = wdOf(d); const thu = w === 5 ? addDays(d, -1) : w === 6 ? addDays(d, -2) : addDays(d, (4 - w + 7) % 7); return [thu, addDays(thu, 1), addDays(thu, 2)]; }
 function vPos(main, _id, q) {
   if (q.get('edit')) {
     const inv = byId(S.invoices, q.get('edit'));
-    if (inv && (!POS || POS.editId !== inv.id)) POS = { editId: inv.id, customerId: inv.customerId, items: inv.items.map((x) => ({ ...x })), discount: inv.discount, paidNow: '', method: 'نقدي', date: inv.date, eventDate: inv.eventDate, dueDate: inv.dueDate || '', notes: inv.notes };
+    if (inv && (!POS || POS.editId !== inv.id)) POS = { editId: inv.id, customerId: inv.customerId, items: inv.items.map((x) => ({ ...x })), discPct: inv.discPct || 0, discount: inv.discPct != null ? (inv.discExtra || 0) : inv.discount, paidNow: '', method: 'نقدي', date: inv.date, eventDate: inv.eventDate, dueDate: inv.dueDate || '', notes: inv.notes, days: invDays(inv).map((d) => ({ date: d.date, teams: (d.teams || []).slice() })), venue: inv.venue || '' };
   } else if (q.get('c')) { if (!POS || POS.editId || POS.customerId !== q.get('c')) POS = newPos(q.get('c')); }
+  else if (q.get('d')) { POS = newPos(); POS.days = [{ date: q.get('d'), teams: q.get('t') ? [q.get('t')] : (teams()[0] ? [teams()[0].id] : []) }]; history.replaceState(null, '', '#/pos'); }
   else if (!POS || POS.editId) POS = newPos();
   const services = S.services.filter((s) => s.active !== false);
   const editInv = POS.editId && byId(S.invoices, POS.editId);
@@ -345,7 +490,11 @@ function vPos(main, _id, q) {
     <div class="pos-grid">
       <div style="display:grid;gap:14px;min-width:0">
         <div class="card"><h3>العريس</h3><div id="posPicker"></div></div>
+        <div class="card tone-violet"><div class="phead" style="margin-bottom:8px"><div><h3 style="margin:0">أيام الحجز وفرق التصوير</h3></div><div class="actions"><button class="btn sm" id="bdThu">خميس ← سبت</button><button class="btn sm ok" id="bdAdd">+ يوم</button></div></div>
+          <div id="bdays"></div>
+          <label class="fld" style="margin-top:8px">مكان الحفلة<input id="pVenue" value="${h(POS.venue || '')}" placeholder="القاعة / البيت"></label></div>
         <div class="card tone-green"><div class="phead" style="margin-bottom:10px"><div><h3 style="margin:0">الخدمات</h3></div><div class="actions"><input class="inp" id="svcSearch" placeholder="بحث خدمة…" style="width:170px"><button class="btn sm" id="customItem">+ صنف حر</button></div></div>
+          ${(S.settings.packages || []).length ? `<div class="pkg-row">${S.settings.packages.map((p) => `<button class="pkg" data-pkg="${p.id}"><b>${h(p.name)}</b><span class="p">${money(p.items.reduce((x, i) => x + i.qty * i.price, 0))}</span></button>`).join('')}</div>` : ''}
           <div class="svc-grid">${services.map((s) => `<button class="svc" data-s="${s.id}"><b>${h(s.name)}</b><small>لكل ${h(s.unit)}</small><span class="p">${money(s.price)}</span></button>`).join('') || '<div class="empty">لا يوجد خدمات — أضفها من الإعدادات</div>'}</div>
         </div>
       </div>
@@ -357,7 +506,6 @@ function vPos(main, _id, q) {
         <div class="inv-tot" id="totals"></div>
         <div class="card"><div class="grid2">
           <label class="fld">تاريخ الطلبية<input type="date" id="pDate" value="${POS.date}"></label>
-          <label class="fld">تاريخ المناسبة<input type="date" id="pEvent" value="${POS.eventDate}"></label>
           <label class="fld">موعد التسليم<input type="date" id="pDue" value="${POS.dueDate}"></label>
           ${editInv ? '' : `<label class="fld">طريقة الدفع<select id="pMethod">${S.methods.map((x) => `<option ${x === POS.method ? 'selected' : ''}>${x}</option>`).join('')}</select></label>`}
           <label class="fld wide">ملاحظات<input id="pNotes" value="${h(POS.notes)}"></label>
@@ -371,10 +519,27 @@ function vPos(main, _id, q) {
     bindPicker($('#posPicker'), (id) => {
       POS.customerId = id;
       const c = id && byId(S.customers, id);
-      if (c && c.weddingDate && !POS.eventDate) { POS.eventDate = c.weddingDate; $('#pEvent').value = c.weddingDate; }
+      if (c && c.weddingDate && !POS.days.length) { POS.days = [{ date: c.weddingDate, teams: teams()[0] ? [teams()[0].id] : [] }]; drawDays(); }
       drawPicker(); drawTotals();
     });
   };
+  const drawDays = () => {
+    const M = bookMap(POS.editId);
+    $('#bdays').innerHTML = POS.days.length ? POS.days.map((d, k) => { const busy = (M.get(d.date) || []);
+      return `<div class="bd-row" data-k="${k}"><input type="date" class="inp" data-bd="date" value="${h(d.date)}"><span class="muted small bd-wd">${d.date ? WD[wdOf(d.date)] : ''}</span>
+        <div class="bd-teams">${teams().map((tm) => { const who = busy.filter((b) => b.teams.includes(tm.id)); const c = who[0] && byId(S.customers, who[0].inv.customerId);
+          return `<button type="button" class="bd-t ${who.length ? 'busy' : ''}" data-tm="${tm.id}" aria-pressed="${d.teams.includes(tm.id)}" title="${who.length ? 'محجوز عند ' + h(c ? c.groom : '') : 'فاضي'}">${h(tm.name)}${who.length ? ' · محجوز' : ''}</button>`; }).join('')}</div>
+        <button type="button" class="x" data-bdx="${k}" aria-label="حذف اليوم">×</button></div>`; }).join('') : '<div class="empty small">ما في أيام — اضغط «+ يوم» أو «خميس ← سبت» (أو اضغط على يوم فاضي بصفحة الحجوزات)</div>';
+    $$('#bdays .bd-row').forEach((row) => { const d = POS.days[+row.dataset.k];
+      $('[data-bd=date]', row).onchange = (e) => { d.date = e.target.value; POS.days.sort((a, b) => (a.date || '9').localeCompare(b.date || '9')); drawDays(); };
+      $$('[data-tm]', row).forEach((b) => (b.onclick = () => { const i = d.teams.indexOf(b.dataset.tm); if (i >= 0) d.teams.splice(i, 1); else d.teams.push(b.dataset.tm); drawDays(); }));
+    });
+    $$('[data-bdx]').forEach((b) => (b.onclick = () => { POS.days.splice(+b.dataset.bdx, 1); drawDays(); }));
+  };
+  $('#bdAdd').onclick = () => { const last = POS.days[POS.days.length - 1]; POS.days.push({ date: last && last.date ? addDays(last.date, 1) : todayStr(), teams: last ? last.teams.slice() : (teams()[0] ? [teams()[0].id] : []) }); drawDays(); };
+  $('#bdThu').onclick = () => { const base = (POS.days[0] && POS.days[0].date) || todayStr(); const tm = POS.days[0] ? POS.days[0].teams.slice() : (teams()[0] ? [teams()[0].id] : []); POS.days = thuSat(base).map((d) => ({ date: d, teams: tm.slice() })); drawDays(); };
+  $('#pVenue').oninput = (e) => (POS.venue = e.target.value);
+  $$('[data-pkg]', main).forEach((b) => (b.onclick = () => { const p = (S.settings.packages || []).find((x) => x.id === b.dataset.pkg); if (!p) return; p.items.forEach((x) => POS.items.push({ serviceId: x.serviceId, name: x.name, unit: x.unit, qty: x.qty, price: x.price })); drawCart(); toast('أضيفت ' + p.name); }));
   const drawCart = () => {
     $('#cnt').textContent = POS.items.length ? `(${POS.items.length} صنف)` : '';
     $('#cartItems').innerHTML = POS.items.length ? POS.items.map((it, i) => `<div class="line" data-i="${i}">
@@ -393,8 +558,7 @@ function vPos(main, _id, q) {
     drawTotals();
   };
   const drawTotals = () => {
-    const sub = r2(POS.items.reduce((s, i) => s + i.qty * i.price, 0));
-    const total = r2(sub - (Number(POS.discount) || 0));
+    const TT = posTotals(POS.items, POS.discPct, POS.discount); const sub = TT.sub; const total = TT.total;
     const b = POS.customerId ? bal(POS.customerId) : 0;
     const prev = editInv ? r2(b - editInv.total) : b;
     const paid = editInv ? 0 : Number(POS.paidNow) || 0;
@@ -402,13 +566,16 @@ function vPos(main, _id, q) {
     const caret = document.activeElement && document.activeElement.selectionStart;
     $('#totals').innerHTML = `
       <div><span>المجموع</span><b>${money(sub)}</b></div>
-      <div><span>خصم</span><input class="inp" type="number" step="any" min="0" inputmode="decimal" id="pDisc" value="${POS.discount || ''}" placeholder="0"></div>
+      <div><span>خصم %</span><input class="inp" type="number" step="any" min="0" max="100" inputmode="decimal" id="pDiscP" value="${POS.discPct || ''}" placeholder="0"></div>
+      ${TT.pa ? `<div class="small"><span class="muted">خصم ${fmt(POS.discPct)}%</span><span>${money(TT.pa)}</span></div><div class="small"><span class="muted">بعد النسبة</span><span>${money(r2(sub - TT.pa))}</span></div>` : ''}
+      <div><span>${TT.pa ? 'خصم إضافي (مبلغ)' : 'خصم (مبلغ)'}</span><input class="inp" type="number" step="any" min="0" inputmode="decimal" id="pDisc" value="${POS.discount || ''}" placeholder="0"></div>
       <div class="g"><span>الإجمالي</span><span>${money(total)}</span></div>
       ${editInv ? '' : `<div><span>المدفوع الآن <button type="button" class="link" id="payAll">الكل</button></span><input class="inp" type="number" step="any" min="0" inputmode="decimal" id="pPaid" value="${POS.paidNow}" placeholder="0"></div>
       <div><span>المتبقي من الطلبية</span><b class="${total - paid > 0 ? 'pos' : ''}">${money(total - paid)}</b></div>`}
       ${POS.customerId ? `<div class="small"><span class="muted">رصيد العريس السابق</span><span>${money(prev)}</span></div><div><span>الرصيد بعد الطلبية</span><b>${money(prev + total - paid)}</b></div>` : ''}`;
-    if (keepFocus === 'pDisc' || keepFocus === 'pPaid') { const el = $('#' + keepFocus); el.focus(); try { el.setSelectionRange(caret, caret); } catch {} }
+    if (['pDisc', 'pDiscP', 'pPaid'].includes(keepFocus)) { const el = $('#' + keepFocus); el.focus(); try { el.setSelectionRange(caret, caret); } catch {} }
     $('#pDisc').oninput = (e) => { POS.discount = Number(e.target.value) || 0; drawTotals(); };
+    $('#pDiscP').oninput = (e) => { POS.discPct = Number(e.target.value) || 0; drawTotals(); };
     if ($('#pPaid')) { $('#pPaid').oninput = (e) => { POS.paidNow = e.target.value; drawTotals(); }; $('#payAll').onclick = () => { POS.paidNow = String(total); drawTotals(); }; }
   };
   $$('[data-s]', main).forEach((b) => (b.onclick = () => {
@@ -424,29 +591,32 @@ function vPos(main, _id, q) {
   }));
   $('#svcSearch').oninput = (e) => { const t = e.target.value.trim(); $$('.svc', main).forEach((b) => (b.style.display = !t || b.textContent.includes(t) ? '' : 'none')); };
   $('#customItem').onclick = () => { POS.items.push({ serviceId: '', name: '', unit: '', qty: 1, price: 0 }); drawCart(); $$('#cartItems [data-f=name]').pop()?.focus(); };
-  ['pDate:date', 'pEvent:eventDate', 'pDue:dueDate', 'pNotes:notes', 'pMethod:method'].forEach((x) => { const [id, k] = x.split(':'); const el = $('#' + id); if (el) el.oninput = el.onchange = () => (POS[k] = el.value); });
+  ['pDate:date', 'pDue:dueDate', 'pNotes:notes', 'pMethod:method'].forEach((x) => { const [id, k] = x.split(':'); const el = $('#' + id); if (el) el.oninput = el.onchange = () => (POS[k] = el.value); });
   if ($('#posClear')) $('#posClear').onclick = () => { if (!POS.items.length || confirm('تفريغ الطلبية؟')) { POS = newPos(); route(); } };
   if ($('#posCancelEdit')) $('#posCancelEdit').onclick = () => { POS = newPos(); };
   const save = async (print) => {
     if (!POS.customerId) { toast('اختر العريس أولاً', true); $('#posPicker [data-pk=q]')?.focus(); return; }
     const items = POS.items.filter((i) => String(i.name).trim() && i.qty > 0);
     if (!items.length) return toast('أضف خدمة واحدة على الأقل', true);
-    const body = { customerId: POS.customerId, items, discount: POS.discount, date: POS.date, eventDate: POS.eventDate, dueDate: POS.dueDate, notes: POS.notes, paidNow: POS.paidNow, method: POS.method };
+    const days = POS.days.filter((d) => d.date);
+    if (days.some((d) => !d.teams.length) && teams().length && !confirm('في أيام بدون فريق تصوير. متابعة؟')) return;
+    const body = { customerId: POS.customerId, items, discPct: POS.discPct, discount: POS.discount, date: POS.date, days, venue: POS.venue, dueDate: POS.dueDate, notes: POS.notes, paidNow: POS.paidNow, method: POS.method };
     $('#posSave').disabled = true;
+    const send1 = (force) => (POS.editId ? api('PUT', 'invoices/' + POS.editId, { ...body, force }) : api('POST', 'invoices', { ...body, force }));
     try {
-      let invId;
-      if (POS.editId) { await api('PUT', 'invoices/' + POS.editId, body); invId = POS.editId; }
-      else { const r = await api('POST', 'invoices', body); invId = r.invoice.id; }
+      let invId, r;
+      try { r = await send1(false); } catch (e) { if (e.status !== 409) throw e; if (!confirm(e.message + '\n\nتحجز رغم هيك؟')) { $('#posSave').disabled = false; return; } r = await send1(true); }
+      invId = POS.editId || r.invoice.id;
       await load();
       const wasEdit = !!POS.editId; POS = newPos();
       toast(wasEdit ? 'تم حفظ التعديل' : 'تم حفظ الطلبية');
-      if (wasEdit) location.hash = '#/invoices'; else route();
+      if (days.length) location.hash = '#/book'; else if (wasEdit) location.hash = '#/invoices'; else route();
       if (print) printInvoice(byId(S.invoices, invId));
     } catch (e) { toast(e.message, true); $('#posSave').disabled = false; }
   };
   $('#posSave').onclick = () => save(false);
   if ($('#posSavePrint')) $('#posSavePrint').onclick = () => save(true);
-  drawPicker(); drawCart();
+  drawPicker(); drawDays(); drawCart();
 }
 
 // ---------- العرسان ----------
@@ -485,7 +655,7 @@ function statementTable(st, detailed, forPrint) {
   const act = (t) => forPrint ? '' : `<td data-label="">${t.kind === 'inv' ? `<button class="btn sm" data-pi="${t.ref.id}">طباعة</button>` : t.kind === 'pay' ? `<button class="btn sm" data-pr="${t.ref.id}">سند</button>` : ''}</td>`;
   return `<table class="stm ${forPrint ? '' : 'mcards'}"><thead><tr><th>التاريخ</th><th>البيان</th><th class="n">عليه</th><th class="n">دفع</th><th class="n">الرصيد</th>${forPrint ? '' : '<th></th>'}</tr></thead><tbody>
     ${st.opening ? `<tr class="rrow"><td data-label=""></td><td class="hd" data-label="">رصيد سابق</td><td data-label=""></td><td data-label=""></td><td class="n" data-label="الرصيد">${money(st.opening)}</td>${forPrint ? '' : '<td></td>'}</tr>` : ''}
-    ${st.rows.map((t) => `<tr class="${t.kind === 'inv' && detailed ? 'drow' : 'rrow'}"><td data-label="التاريخ">${fmtDate(t.date)}</td><td class="hd" data-label="">${h(t.desc)}${t.kind === 'inv' && t.ref.discount ? ` <span class="muted small">(خصم ${fmt(t.ref.discount)})</span>` : ''}${t.kind === 'inv' && t.ref.notes ? `<div class="muted small">${h(t.ref.notes)}</div>` : ''}</td><td class="n" data-label="عليه">${t.debit ? money(t.debit) : ''}</td><td class="n neg" data-label="دفع">${t.credit ? money(t.credit) : ''}</td><td class="n ${t.balance > 0 ? 'pos' : ''}" data-label="الرصيد"><b>${money(t.balance)}</b></td>${act(t)}</tr>
+    ${st.rows.map((t) => `<tr class="${t.kind === 'inv' && detailed ? 'drow' : 'rrow'}"><td data-label="التاريخ">${fmtDate(t.date)}</td><td class="hd" data-label="">${h(t.desc)}${t.kind === 'inv' && t.ref.discount ? ` <span class="muted small">(خصم ${discTxt(t.ref)})</span>` : ''}${t.kind === 'inv' && t.ref.notes ? `<div class="muted small">${h(t.ref.notes)}</div>` : ''}</td><td class="n" data-label="عليه">${t.debit ? money(t.debit) : ''}</td><td class="n neg" data-label="دفع">${t.credit ? money(t.credit) : ''}</td><td class="n ${t.balance > 0 ? 'pos' : ''}" data-label="الرصيد"><b>${money(t.balance)}</b></td>${act(t)}</tr>
       ${detailed && t.kind === 'inv' ? t.ref.items.map((it) => `<tr class="iline"><td></td><td class="it">${h(it.name)} — <span class="num">${fmt(it.qty)} × ${fmt(it.price)}</span></td><td class="n">${money(it.total)}</td><td></td><td></td>${forPrint ? '' : '<td></td>'}</tr>`).join('') : ''}`).join('')}
     ${!st.rows.length && !st.opening ? `<tr><td colspan="6" class="empty">لا يوجد حركات</td></tr>` : ''}
   </tbody><tfoot><tr><td data-label=""></td><td data-label="">المجموع</td><td class="n" data-label="عليه">${money(st.debit)}</td><td class="n" data-label="دفع">${money(st.credit)}</td><td class="n" data-label="الرصيد">${money(st.closing)}</td>${forPrint ? '' : '<td></td>'}</tr></tfoot></table>`;
@@ -549,7 +719,7 @@ function vInvoices(main, _id, q) {
       const c = byId(S.customers, i.customerId), r = invoiceRemaining(i);
       if (!i.cancelled) { tot += i.total; rem += r; }
       const late = !i.cancelled && i.dueDate && i.dueDate < todayStr() && i.status !== 'تم التسليم';
-      return `<tr class="${i.cancelled ? 'void' : ''}"><td class="hd" data-label="">طلبية ${i.no}</td><td data-label="التاريخ">${fmtDate(i.date)}</td><td data-label="العريس"><a href="#/customer/${i.customerId}">${h(custName(c))}</a></td><td data-label="المناسبة">${fmtDate(i.eventDate)}${late ? ' <span class="days d2">تسليم متأخر</span>' : ''}</td><td class="n" data-label="الإجمالي">${money(i.total)}</td><td class="n ${r > 0 ? 'pos' : ''}" data-label="المتبقي">${money(r)}</td>
+      return `<tr class="${i.cancelled ? 'void' : ''}"><td class="hd" data-label="">طلبية ${i.no}</td><td data-label="التاريخ">${fmtDate(i.date)}</td><td data-label="العريس"><a href="#/customer/${i.customerId}">${h(custName(c))}</a></td><td data-label="المناسبة">${invDays(i).length > 1 ? h(daysTxt(i)) : fmtDate(i.eventDate)}${late ? ' <span class="days d2">تسليم متأخر</span>' : ''}</td><td class="n" data-label="الإجمالي">${money(i.total)}</td><td class="n ${r > 0 ? 'pos' : ''}" data-label="المتبقي">${money(r)}</td>
         <td data-label="الحالة">${i.cancelled ? stBadge(i) : `<select class="st ${ST_CLASS[i.status]}" data-sst="${i.id}">${S.statuses.map((s) => `<option ${s === i.status ? 'selected' : ''}>${s}</option>`).join('')}</select>`}</td>
         <td class="small muted" data-label="بواسطة">${h(i.createdByName || '')}</td>
         <td data-label=""><div class="actions"><button class="btn sm" data-pi="${i.id}">طباعة</button>${!i.cancelled && (isAdmin() || i.createdBy === S.me.id) ? `<a class="btn sm" href="#/pos?edit=${i.id}">تعديل</a>` : ''}${!i.cancelled && r > 0 ? `<button class="btn sm" data-pay="${i.id}">دفعة</button>` : ''}${!i.cancelled && isAdmin() ? `<button class="btn sm danger" data-cx="${i.id}">إلغاء</button>` : ''}</div></td></tr>`;
@@ -642,7 +812,7 @@ let deferredInstall = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; const c = $('#installBtn'); if (c) c.hidden = false; });
 function vSettings(main, _id, q) {
   const secs = [
-    ...(isAdmin() ? [['studio', 'الاستوديو'], ['services', 'الخدمات والأسعار'], ['users', 'المستخدمين']] : []),
+    ...(isAdmin() ? [['studio', 'الاستوديو'], ['services', 'الخدمات والأسعار'], ['booking', 'الحجوزات والفرق والباقات'], ['users', 'المستخدمين']] : []),
     ['look', 'المظهر'], ['install', 'تثبيت على الهاتف'], ['account', 'حسابي'],
     ...(isAdmin() ? [['backup', 'النسخ الاحتياطي']] : []),
   ];
@@ -689,6 +859,44 @@ function vSettings(main, _id, q) {
       $$('[data-close]', m.root).forEach((b) => (b.onclick = closeModal));
       $('#nsSave').onclick = () => act(() => api('POST', 'services', { name: $('#nsName').value, price: $('#nsPrice').value, unit: $('#nsUnit').value }), 'تمت الإضافة').catch(() => {});
     };
+  }
+  if (t === 'booking') {
+    const B = { teams: teams().map((x) => ({ ...x })), packages: (S_.packages || []).map((p) => ({ ...p, items: p.items.map((x) => ({ ...x })) })), bookDays: (S_.bookDays || [4, 5, 6]).slice(), audit: { ...(S_.audit || { noDepDays: 14, bigDisc: 15, deliverDays: 30 }) } };
+    const svcs = S.services.filter((x) => x.active !== false);
+    const draw = () => {
+      body.innerHTML = `<div class="card tone-violet"><h3>فرق التصوير <small>بتظهر صفوف بالخط الزمني للحجوزات</small></h3>
+          ${B.teams.map((tm, k) => `<div class="prow" style="margin-bottom:6px"><input class="inp" data-tmn="${k}" value="${h(tm.name)}" placeholder="اسم الفريق"><button class="btn sm danger" data-tmx="${k}" ${B.teams.length < 2 ? 'disabled' : ''}>حذف</button></div>`).join('')}
+          <button class="btn sm ok" id="tmAdd">+ فريق</button></div>
+        <div class="card"><h3>الأيام الافتراضية بفلتر الحجوزات</h3><div class="seg wd">${[6, 0, 1, 2, 3, 4, 5].map((k) => `<button data-bdd="${k}" aria-pressed="${B.bookDays.includes(k)}">${WD[k]}</button>`).join('')}</div></div>
+        <div class="card tone-green"><div class="phead"><div><h3 style="margin:0">الباقات</h3><p class="lead small">مجموعة خدمات بتبيعها دايماً سوا — بنقطة البيع بتضيفها كلها بكبسة وحدة (وبتقدر تعدّل بعدها).</p></div><div class="actions"><button class="btn sm ok" id="pkAdd">+ باقة</button></div></div>
+          ${B.packages.map((p, k) => `<div class="card" style="margin-bottom:10px"><div class="prow"><input class="inp" data-pkn="${k}" value="${h(p.name)}" placeholder="اسم الباقة"><b class="num">${fmt(p.items.reduce((x, i) => x + i.qty * i.price, 0))} ${cur()}</b><button class="btn sm danger" data-pkx="${k}">حذف الباقة</button></div>
+            ${p.items.map((it, j) => `<div class="svc-edit"><select class="inp nm" data-pis="${k}.${j}">${svcs.map((sv) => `<option value="${sv.id}" ${sv.id === it.serviceId ? 'selected' : ''}>${h(sv.name)}</option>`).join('')}${it.serviceId && !svcs.some((sv) => sv.id === it.serviceId) ? `<option selected value="${h(it.serviceId)}">${h(it.name)}</option>` : ''}</select><input class="inp n" type="number" step="any" data-piq="${k}.${j}" value="${it.qty}" aria-label="الكمية"><input class="inp n" type="number" step="any" data-pip="${k}.${j}" value="${it.price}" aria-label="السعر"><button class="btn sm danger" data-pix="${k}.${j}">×</button></div>`).join('')}
+            <button class="btn sm" data-pia="${k}">+ خدمة</button></div>`).join('') || '<p class="muted">ما في باقات</p>'}</div>
+        <div class="card"><h3>حدود الرقابة</h3><div class="grid2">
+          <label class="fld">نبّهني إذا الحفلة خلال (يوم) وما في عربون<input class="n" type="number" id="auD" value="${B.audit.noDepDays}"></label>
+          <label class="fld">الخصم الكبير (%)<input class="n" type="number" id="auP" value="${B.audit.bigDisc}"></label>
+          <label class="fld">الطلبية لازم تتسلّم خلال (يوم بعد الحفلة)<input class="n" type="number" id="auL" value="${B.audit.deliverDays}"></label></div></div>
+        <div class="actions"><button class="btn ok big" id="bsSave">حفظ</button></div>`;
+      const sync = () => {
+        $$('[data-tmn]', body).forEach((i) => (B.teams[+i.dataset.tmn].name = i.value));
+        $$('[data-pkn]', body).forEach((i) => (B.packages[+i.dataset.pkn].name = i.value));
+        $$('[data-pis]', body).forEach((i) => { const [k, j] = i.dataset.pis.split('.').map(Number); const it = B.packages[k].items[j]; const sv = byId(S.services, i.value); if (sv && it.serviceId !== sv.id) { it.serviceId = sv.id; it.name = sv.name; it.unit = sv.unit; it.price = sv.price; } });
+        $$('[data-piq]', body).forEach((i) => { const [k, j] = i.dataset.piq.split('.').map(Number); B.packages[k].items[j].qty = Number(i.value) || 1; });
+        $$('[data-pip]', body).forEach((i) => { const [k, j] = i.dataset.pip.split('.').map(Number); B.packages[k].items[j].price = Number(i.value) || 0; });
+        if ($('#auD')) B.audit = { noDepDays: $('#auD').value, bigDisc: $('#auP').value, deliverDays: $('#auL').value };
+      };
+      const re = () => { sync(); draw(); };
+      $('#tmAdd').onclick = () => { sync(); B.teams.push({ id: '', name: 'فريق ' + (B.teams.length + 1) }); draw(); };
+      $$('[data-tmx]', body).forEach((b) => (b.onclick = () => { if (!confirm('حذف الفريق؟ الحجوزات القديمة عليه بتضل وبتبين «فريق محذوف».')) return; sync(); B.teams.splice(+b.dataset.tmx, 1); draw(); }));
+      $$('[data-bdd]', body).forEach((b) => (b.onclick = () => { sync(); const k = +b.dataset.bdd; const i = B.bookDays.indexOf(k); if (i >= 0) B.bookDays.splice(i, 1); else B.bookDays.push(k); draw(); }));
+      $('#pkAdd').onclick = () => { sync(); const sv = svcs[0]; B.packages.push({ id: '', name: 'باقة ' + (B.packages.length + 1), items: sv ? [{ serviceId: sv.id, name: sv.name, unit: sv.unit, qty: 1, price: sv.price }] : [] }); draw(); };
+      $$('[data-pkx]', body).forEach((b) => (b.onclick = () => { sync(); B.packages.splice(+b.dataset.pkx, 1); draw(); }));
+      $$('[data-pia]', body).forEach((b) => (b.onclick = () => { sync(); const sv = svcs[0]; if (sv) B.packages[+b.dataset.pia].items.push({ serviceId: sv.id, name: sv.name, unit: sv.unit, qty: 1, price: sv.price }); draw(); }));
+      $$('[data-pix]', body).forEach((b) => (b.onclick = () => { sync(); const [k, j] = b.dataset.pix.split('.').map(Number); B.packages[k].items.splice(j, 1); draw(); }));
+      $$('[data-pis]', body).forEach((i) => (i.onchange = re));
+      $('#bsSave').onclick = () => { sync(); act(() => api('PUT', 'booking-settings', B), 'تم الحفظ').catch(() => {}); };
+    };
+    draw();
   }
   if (t === 'users') {
     body.innerHTML = `<div class="card"><div class="phead"><div><h3 style="margin:0">المستخدمين</h3><p class="lead small">الموظف: يضيف عرسان وطلبيات ودفعات ويشوف الكشوفات. المدير: كل شي + الإلغاء والأسعار والإعدادات.</p></div><div class="actions"><button class="btn ok" id="addU">+ مستخدم</button></div></div>
@@ -791,10 +999,10 @@ function printInvoice(inv) {
   const paidOn = S.payments.filter((p) => p.invoiceId === inv.id && !p.cancelled).reduce((s, p) => s + p.amount, 0);
   printDoc(`طلبية ${inv.no} — ${custName(c)}`, `<div class="dt">فاتورة / طلبية رقم ${inv.no}${inv.cancelled ? ' (ملغاة)' : ''}</div>
     <div class="meta"><div>العريس: <b>${h(custName(c))}</b></div><div>التاريخ: <b>${fmtDate(inv.date)}</b></div>
-    <div>الجوال: <b class="num">${h(c.phone || '')}</b></div><div>تاريخ المناسبة: <b>${fmtDate(inv.eventDate) || '—'}</b></div>${inv.dueDate ? `<div>موعد التسليم: <b>${fmtDate(inv.dueDate)}</b></div>` : ''}</div>
+    <div>الجوال: <b class="num">${h(c.phone || '')}</b></div><div>${invDays(inv).length > 1 ? 'أيام الحجز' : 'تاريخ المناسبة'}: <b>${invDays(inv).map((d) => `${WD[wdOf(d.date)]} ${fmtDate(d.date)}${d.teams && d.teams.length ? ' (' + d.teams.map(teamName).map(h).join(' + ') + ')' : ''}`).join('، ') || '—'}</b></div>${inv.venue ? `<div>مكان الحفلة: <b>${h(inv.venue)}</b></div>` : ''}${inv.dueDate ? `<div>موعد التسليم: <b>${fmtDate(inv.dueDate)}</b></div>` : ''}</div>
     <table><thead><tr><th>#</th><th>الصنف</th><th class="n">الكمية</th><th class="n">السعر</th><th class="n">المجموع</th></tr></thead><tbody>
     ${inv.items.map((it, i) => `<tr><td>${i + 1}</td><td>${h(it.name)}</td><td class="n">${fmt(it.qty)} ${h(it.unit && it.unit !== 'خدمة' ? it.unit : '')}</td><td class="n">${money(it.price)}</td><td class="n">${money(it.total)}</td></tr>`).join('')}</tbody></table>
-    <table class="sum"><tr><td>المجموع</td><td class="n">${money(inv.subtotal)}</td></tr>${inv.discount ? `<tr><td>الخصم</td><td class="n">${money(inv.discount)}</td></tr>` : ''}<tr><td>الإجمالي</td><td class="n"><b>${money(inv.total)}</b></td></tr>
+    <table class="sum"><tr><td>المجموع</td><td class="n">${money(inv.subtotal)}</td></tr>${inv.discPctAmt ? `<tr><td>خصم ${fmt(inv.discPct)}%</td><td class="n">${money(inv.discPctAmt)}</td></tr>` : ''}${inv.discPctAmt ? (inv.discExtra ? `<tr><td>خصم إضافي</td><td class="n">${money(inv.discExtra)}</td></tr>` : '') : inv.discount ? `<tr><td>الخصم</td><td class="n">${money(inv.discount)}</td></tr>` : ''}<tr><td>الإجمالي</td><td class="n"><b>${money(inv.total)}</b></td></tr>
     ${paidOn ? `<tr><td>المدفوع على الطلبية</td><td class="n">${money(paidOn)}</td></tr>` : ''}<tr><td>الرصيد المستحق على الحساب</td><td class="n"><b>${money(bal(c.id))}</b></td></tr></table>
     <div class="words">${tafqeet(inv.total)}</div>${inv.notes ? `<p>ملاحظات: ${h(inv.notes)}</p>` : ''}
     <div class="sign"><div>توقيع العريس</div><div>${h(S.settings.studioName)}</div></div>`);

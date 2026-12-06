@@ -109,6 +109,16 @@ if (fs.existsSync(DB_FILE)) {
   console.log('تم إنشاء قاعدة بيانات جديدة. دخول المدير: admin / ' + (process.env.ADMIN_PASSWORD ? '(من ADMIN_PASSWORD)' : 'admin123'));
 }
 
+// ---------- إعدادات الحجوزات (فرق التصوير، الباقات، فلتر الأيام، الرقابة) ----------
+function ensureDefaults() {
+  const s = db.settings;
+  if (!Array.isArray(s.teams) || !s.teams.length) s.teams = [{ id: 't1', name: 'فريق 1' }, { id: 't2', name: 'فريق 2' }];
+  if (!Array.isArray(s.packages)) s.packages = [];
+  if (!Array.isArray(s.bookDays)) s.bookDays = [4, 5, 6]; // خميس، جمعة، سبت
+  if (!s.audit) s.audit = { noDepDays: 14, bigDisc: 15, deliverDays: 30 };
+}
+ensureDefaults();
+
 function save() {
   const tmp = DB_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(db));
@@ -221,6 +231,41 @@ function cleanCustomer(b, existing = {}) {
 }
 const METHODS = ['نقدي', 'تحويل بنكي', 'شيك', 'تطبيق دفع'];
 const STATUSES = ['جديدة', 'قيد التنفيذ', 'جاهزة', 'تم التسليم'];
+// أيام الحجز: كل يوم إله فريق أو أكثر
+function cleanDays(days) {
+  if (!Array.isArray(days)) return [];
+  const ids = new Set(db.settings.teams.map((t) => t.id)); const seen = new Set(); const out = [];
+  for (const d of days.slice(0, 31)) {
+    if (!d || !isDate(d.date) || seen.has(d.date)) continue; seen.add(d.date);
+    const teams = [...new Set((Array.isArray(d.teams) ? d.teams : []).map(String))].filter((t) => ids.has(t));
+    out.push({ date: d.date, teams });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+// فريق محجوز بنفس اليوم عند حجز ثاني
+function teamConflicts(days, selfId) {
+  const out = [];
+  for (const inv of db.invoices) {
+    if (inv.cancelled || inv.id === selfId || !Array.isArray(inv.days)) continue;
+    for (const d of inv.days) for (const x of days) {
+      if (d.date !== x.date) continue;
+      for (const t of x.teams) if ((d.teams || []).includes(t)) {
+        const team = db.settings.teams.find((y) => y.id === t); const c = db.customers.find((y) => y.id === inv.customerId);
+        out.push(`${team ? team.name : 'فريق'} محجوز يوم ${x.date.split('-').reverse().join('/')} عند ${c ? c.groom : 'عريس'} (طلبية ${inv.no})`);
+      }
+    }
+  }
+  return out;
+}
+// الخصم: نسبة من المجموع + مبلغ إضافي (مثلاً 10% وبعدين 5 شيكل لتقريب الكسور)
+function calcTotals(items, b) {
+  const subtotal = round2(items.reduce((s, i) => s + i.total, 0));
+  const discPct = Math.min(Math.max(Number(b.discPct) || 0, 0), 100);
+  const pctAmt = round2(subtotal * discPct / 100);
+  const discExtra = Math.min(Math.max(round2(b.discount), 0), round2(subtotal - pctAmt));
+  const discount = round2(pctAmt + discExtra);
+  return { subtotal, discPct, discPctAmt: pctAmt, discExtra, discount, total: round2(subtotal - discount) };
+}
 
 // ---------- المسارات ----------
 async function api(req, res, url) {
@@ -313,16 +358,18 @@ async function api(req, res, url) {
       const customer = db.customers.find((x) => x.id === b.customerId);
       if (!customer) throw new Error('اختر العريس أولاً');
       const items = cleanItems(b.items);
-      const subtotal = round2(items.reduce((s, i) => s + i.total, 0));
-      const discount = Math.min(Math.max(round2(b.discount), 0), subtotal);
-      const total = round2(subtotal - discount);
+      const days = cleanDays(b.days);
+      const clash = teamConflicts(days, null);
+      if (clash.length && !b.force) return send(res, 409, { error: clash.join('\n'), conflict: true });
+      const T = calcTotals(items, b);
       db.counters.invoice += 1;
       const inv = {
         id: uid(), no: db.counters.invoice, customerId: customer.id,
         date: isDate(b.date) ? b.date : today(),
-        eventDate: isDate(b.eventDate) ? b.eventDate : (customer.weddingDate || ''),
+        eventDate: days.length ? days[0].date : isDate(b.eventDate) ? b.eventDate : (customer.weddingDate || ''),
         dueDate: isDate(b.dueDate) ? b.dueDate : '',
-        items, subtotal, discount, total,
+        days, venue: str(b.venue, 200),
+        items, ...T,
         notes: str(b.notes, 1000), status: STATUSES.includes(b.status) ? b.status : 'جديدة',
         cancelled: false, ...stamp,
       };
@@ -348,12 +395,13 @@ async function api(req, res, url) {
       if (inv.cancelled) return fail(res, 400, 'الطلبية ملغاة');
       if (!isAdmin && inv.createdBy !== me.id) return fail(res, 403, 'تعديل طلبيات الآخرين للمدير فقط');
       const items = cleanItems(b.items);
-      const subtotal = round2(items.reduce((s, i) => s + i.total, 0));
-      const discount = Math.min(Math.max(round2(b.discount), 0), subtotal);
+      const days = cleanDays(b.days);
+      const clash = teamConflicts(days, inv.id);
+      if (clash.length && !b.force) return send(res, 409, { error: clash.join('\n'), conflict: true });
       Object.assign(inv, {
-        items, subtotal, discount, total: round2(subtotal - discount),
+        items, ...calcTotals(items, b), days, venue: str(b.venue, 200),
         date: isDate(b.date) ? b.date : inv.date,
-        eventDate: isDate(b.eventDate) ? b.eventDate : inv.eventDate,
+        eventDate: days.length ? days[0].date : isDate(b.eventDate) ? b.eventDate : inv.eventDate,
         dueDate: isDate(b.dueDate) ? b.dueDate : '',
         notes: str(b.notes, 1000), updatedAt: nowIso(), updatedByName: me.name,
       });
@@ -453,6 +501,24 @@ async function api(req, res, url) {
     if (typeof b.logo === 'string' && (b.logo === '' || b.logo.startsWith('data:image/')) && b.logo.length < 400000) s.logo = b.logo;
     save(); return send(res, 200, s);
   }
+  // فرق التصوير، الباقات، أيام الفلتر، حدود الرقابة
+  if (resource === 'booking-settings' && method === 'PUT') {
+    if (!adminOnly()) return;
+    const b = await readBody(req); const s = db.settings;
+    if (Array.isArray(b.teams)) {
+      const teams = b.teams.slice(0, 10).map((t) => ({ id: /^[a-z0-9]{1,20}$/.test(String(t.id || '')) ? String(t.id) : 't' + uid().slice(0, 6), name: str(t.name, 40) })).filter((t) => t.name);
+      if (!teams.length) throw new Error('لازم يكون في فريق واحد على الأقل');
+      s.teams = teams;
+    }
+    if (Array.isArray(b.packages)) {
+      s.packages = b.packages.slice(0, 40).map((p) => ({ id: /^[a-z0-9]{1,20}$/.test(String(p.id || '')) ? String(p.id) : 'p' + uid().slice(0, 6), name: str(p.name, 80),
+        items: (Array.isArray(p.items) ? p.items : []).slice(0, 30).map((x) => ({ serviceId: str(x.serviceId, 40), name: str(x.name, 150), unit: str(x.unit, 20), qty: round2(x.qty) || 1, price: Math.max(0, round2(x.price)) })).filter((x) => x.name) }))
+        .filter((p) => p.name && p.items.length);
+    }
+    if (Array.isArray(b.bookDays)) s.bookDays = [...new Set(b.bookDays.map(Number).filter((d) => d >= 0 && d <= 6))];
+    if (b.audit) s.audit = { noDepDays: Math.max(1, Math.min(120, parseInt(b.audit.noDepDays, 10) || 14)), bigDisc: Math.max(1, Math.min(100, Number(b.audit.bigDisc) || 15)), deliverDays: Math.max(1, Math.min(365, parseInt(b.audit.deliverDays, 10) || 30)) };
+    save(); return send(res, 200, s);
+  }
 
   // ---- النسخ الاحتياطي ----
   if (resource === 'backup' && method === 'GET') {
@@ -465,7 +531,7 @@ async function api(req, res, url) {
     const b = await readBody(req);
     if (!b || !Array.isArray(b.users) || !Array.isArray(b.customers) || !Array.isArray(b.invoices) || !Array.isArray(b.payments) || !b.settings) throw new Error('ملف النسخة غير صالح');
     fs.copyFileSync(DB_FILE, path.join(BACKUP_DIR, `before-restore-${Date.now()}.json`));
-    db = b; db.counters = db.counters || { invoice: 0, payment: 0, customer: 0 };
+    db = b; db.counters = db.counters || { invoice: 0, payment: 0, customer: 0 }; ensureDefaults();
     save(); return send(res, 200, { ok: true });
   }
 
